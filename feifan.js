@@ -216,14 +216,19 @@ export async function movieDetails(id, signal, { fallback = true } = {}) {
   return detailsFrom('feifan', id, signal, fallback);
 }
 
-// 360（联体）源适配器：与非凡共用代理、邀请码和解析逻辑，仅上游不同（src=lianti）。
-// 视频域名实测可直接播放，无需回退。
-export const lianti = {
-  searchMovies: (query, page = 1, signal) => searchFrom('lianti', query, page, signal),
-  movieDetails: (id, signal) => detailsFrom('lianti', id, signal, false),
-  imageUrl,
-  safeMediaUrl,
-};
+// 以下源与非凡共用代理、邀请码和解析逻辑，仅上游不同（见 worker.js 的 UPSTREAMS）。
+// 视频域名实测可直连播放，无需回退。
+function makeAdapter(src) {
+  return {
+    searchMovies: (query, page = 1, signal) => searchFrom(src, query, page, signal),
+    movieDetails: (id, signal) => detailsFrom(src, id, signal, false),
+    imageUrl,
+    safeMediaUrl,
+  };
+}
+export const lianti = makeAdapter('lianti');   // 360
+export const hongniu = makeAdapter('hongniu'); // 红牛（720P，直连快）
+export const jinying = makeAdapter('jinying'); // 金鹰（720P，直连稳）
 
 export function imageUrl(item) {
   const value = item.pic;

@@ -1,15 +1,17 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261129';
+import * as feifan from './feifan.js?v=20261130b';
 import { searchExact } from './search.js';
 import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js';
 
-// 片源注册表：默认非凡（1080P 高清）；欧乐、360 为备选。
-// 三源共用同一道门禁；非凡/360 经同一 Worker 代理（src 区分上游）。
+// 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
+// 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
 // 非凡部分播放域名有地域封锁，movieDetails 会自动回退到 360 源同名影片。
 const SOURCES = {
   olevod: { label: '欧乐', adapter: olevod, needsProxy: false, note: '欧乐 · 速度快、无需配置' },
   feifan: { label: '非凡', adapter: feifan, needsProxy: true, note: '非凡 · 1080P 高清片源' },
   lianti: { label: '360', adapter: feifan.lianti, needsProxy: true, note: '360 · 备用高清源、直连可播' },
+  hongniu: { label: '红牛', adapter: feifan.hongniu, needsProxy: true, note: '红牛 · 720P 高清、直连快' },
+  jinying: { label: '金鹰', adapter: feifan.jinying, needsProxy: true, note: '金鹰 · 720P 高清、直连稳' },
 };
 let currentSource = 'feifan';
 
@@ -410,7 +412,8 @@ async function runSearch(nextQuery, append = false) {
   document.body.classList.add('has-results');
   $('results-title').textContent = `“${query}”`;
   $('results-count').textContent = '';
-  $('search-status').textContent = exact ? '正在搜索欧乐、非凡和 360…'
+  const allSourceLabels = Object.values(SOURCES).map(s => s.label).join('、');
+  $('search-status').textContent = exact ? `正在搜索${allSourceLabels}…`
     : append ? '正在加载更多…' : `正在搜索${SOURCES[source].label}片源…`;
   $('load-more').hidden = true;
   try {
@@ -423,7 +426,7 @@ async function runSearch(nextQuery, append = false) {
       $('results-count').textContent = `共 ${shown} 条`;
       $('search-status').textContent = failed.length
         ? `${failed.map(key => SOURCES[key].label).join('、')}未完成搜索，当前结果可能不完整。`
-        : shown ? '' : '三个源均未找到片名完全一致的结果。';
+        : shown ? '' : `${Object.keys(SOURCES).length} 个源均未找到片名完全一致的结果。`;
       $('load-more').hidden = !failed.length;
       $('load-more').textContent = '重试精准搜索';
       return;
@@ -472,7 +475,7 @@ function updateSearchMode() {
   input.placeholder = exact ? '输入完整片名…' : '搜索电影、剧集、综艺、动漫…';
   const source = SOURCES[currentSource];
   const needsSetup = source.needsProxy && !feifan.isProxyConfigured();
-  sourceNote.textContent = exact ? '同时搜索欧乐、非凡和 360，只显示同名结果。'
+  sourceNote.textContent = exact ? '同时搜索全部片源，只显示片名完全一致的结果。'
     : needsSetup ? `${source.label}源需先配置一个免费代理（见下方说明）。` : source.note;
 }
 preciseSearch.addEventListener('change', () => {

@@ -4,14 +4,41 @@
 .precise-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 9px;
+  justify-content: center;
+  gap: 9px;
+  margin-top: 13px;
   min-height: 42px;
   color: var(--green);
   font-size: 13px;
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
 }
-.precise-toggle input { margin: 0; accent-color: var(--green); width: 16px; height: 16px; }
+.precise-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
+.precise-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: #cfd6c6;
+  transition: background .18s ease;
+  flex-shrink: 0;
+}
+.precise-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fffefa;
+  box-shadow: 0 1px 3px #0002;
+  transition: transform .18s ease;
+}
+.precise-toggle input:checked + .precise-switch { background: var(--green); }
+.precise-toggle input:checked + .precise-switch .precise-knob { transform: translateX(16px); }
+.precise-toggle input:focus-visible + .precise-switch { outline: 3px solid #94a775; outline-offset: 3px; }
+.precise-text { line-height: 1; }
 .precise-toggle + .source-bar { margin-top: 3px; flex-wrap: wrap; }
 .download-panel {
   display: flex;

@@ -401,8 +401,7 @@ async function runSearch(nextQuery, append = false) {
     closePlayer();
     const url = new URL(location.href);
     url.searchParams.set('q', query);
-    if (exact) url.searchParams.set('exact', '1');
-    else url.searchParams.delete('exact');
+    url.searchParams.set('exact', exact ? '1' : '0');
     history.replaceState(null, '', url);
   }
   resultsLoading = true;
@@ -533,7 +532,7 @@ function bootstrap() {
     currentSource = initialSource;
     for (const tab of sourceTabs) tab.setAttribute('aria-pressed', String(tab.dataset.source === currentSource));
   }
-  preciseSearch.checked = params.get('exact') === '1';
+  preciseSearch.checked = params.get('exact') !== '0';
   updateSearchMode();
   const initialQuery = params.get('q')?.trim().slice(0, 100);
   if (initialQuery) { $('query').value = initialQuery; runSearch(initialQuery); }

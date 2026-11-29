@@ -1,6 +1,7 @@
 import * as olevod from './api.js';
 import * as feifan from './feifan.js?v=20261129';
 import { searchExact } from './search.js';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360 为备选。
 // 三源共用同一道门禁；非凡/360 经同一 Worker 代理（src 区分上游）。
@@ -225,7 +226,7 @@ async function openMovie(id, source, exact, trigger) {
       button.addEventListener('click', () => startEpisode(episode));
       $('episodes').append(button);
     }
-    const first = movie.urls.find(episode => !episode.vip && adapter.safeMediaUrl(episode.url));
+    const first = firstPlayable(movie, adapter);
     if (first) startEpisode(first);
     else videoError('这个内容没有可直接播放的公开片源，可能需要会员。');
   } catch (error) {
@@ -311,6 +312,53 @@ video.addEventListener('pause', () => { if (selectedEpisode && !video.ended) $('
 video.addEventListener('error', () => { if (selectedEpisode && !hls && video.error) videoError('视频源暂时无法播放，请点“重新加载”重试。'); });
 video.addEventListener('ended', () => { $('playback-status').textContent = '本集播放结束'; });
 
+let metadataController;
+let metadataInFlight = 0;
+const metadataCards = new WeakMap();
+const metadataQueue = new Set();
+const metadataObserver = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (isIntersecting && metadataCards.has(target)) metadataQueue.add(target);
+    else metadataQueue.delete(target);
+  }
+  loadVisibleMetadata();
+});
+
+function loadVisibleMetadata() {
+  while (metadataInFlight < 2 && metadataQueue.size) {
+    const card = metadataQueue.values().next().value;
+    metadataQueue.delete(card);
+    metadataObserver.unobserve(card);
+    const { item, adapter, output, signal } = metadataCards.get(card);
+    metadataCards.delete(card);
+    if (signal.aborted) continue;
+    metadataInFlight++;
+    output.textContent = '正在查询清晰度和时长…';
+    (async () => {
+      let movie = item;
+      let episode = firstPlayable(movie, adapter);
+      if (!episode && !item.vip) {
+        const detailSignal = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+        movie = await adapter.movieDetails(item.id, detailSignal, { fallback: false });
+        episode = firstPlayable(movie, adapter);
+      }
+      if (!episode) return formatMediaInfo({});
+      const info = await inspectMedia(adapter.safeMediaUrl(episode.url), signal);
+      const episodeTitle = episode.title || '';
+      const label = movie.urls.length > 1 || /^第.*[集话期]/.test(episodeTitle)
+        ? episodeTitle || `第 ${episode.index} 集` : '';
+      return formatMediaInfo(info, label);
+    })().then(text => {
+      if (!signal.aborted) output.textContent = text;
+    }).catch(() => {
+      if (!signal.aborted) output.textContent = '暂无清晰度和时长';
+    }).finally(() => {
+      metadataInFlight--;
+      loadVisibleMetadata();
+    });
+  }
+}
+
 function appendResults(items, source, exact = false) {
   const { label, adapter } = SOURCES[source];
   for (const item of items) {
@@ -327,8 +375,13 @@ function appendResults(items, source, exact = false) {
     if (item.remarks || item.vip) { const remark = document.createElement('span'); remark.className = 'remark'; remark.textContent = [item.remarks, item.vip ? 'VIP' : ''].filter(Boolean).join(' · '); poster.append(remark); }
     const title = document.createElement('h3'); title.textContent = item.name;
     const meta = document.createElement('p'); meta.textContent = [exact && label, item.year, item.area].filter(Boolean).join(' / ');
-    button.append(poster, title, meta); button.addEventListener('click', () => openMovie(item.id, source, exact, button));
+    const media = document.createElement('p');
+    media.className = 'movie-media';
+    button.append(poster, title, meta, media);
+    button.addEventListener('click', () => openMovie(item.id, source, exact, button));
     $('results').append(button);
+    metadataCards.set(button, { item, adapter, output: media, signal: metadataController.signal });
+    metadataObserver.observe(button);
   }
 }
 
@@ -339,6 +392,10 @@ async function runSearch(nextQuery, append = false) {
   const exact = preciseSearch.checked;
   const source = currentSource;
   if (!append) {
+    metadataController?.abort();
+    metadataController = new AbortController();
+    metadataObserver.disconnect();
+    metadataQueue.clear();
     query = nextQuery; page = 0; shown = 0; total = 0;
     $('results').replaceChildren();
     closePlayer();

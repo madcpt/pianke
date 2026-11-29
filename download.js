@@ -1,3 +1,5 @@
+import { attributes, bestVariant } from './hls-playlist.js';
+
 const FILE_TYPES = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ts: 'video/mp2t' };
 const MEMORY_LIMIT = 256 * 1024 * 1024;
 const STORAGE_PREFIX = 'pianke-download-';
@@ -15,12 +17,6 @@ async function fetchMedia(url, signal, range) {
   if (!response.ok) throw new Error(`片源返回 HTTP ${response.status}。`);
   if (range && response.status !== 206) throw new Error('片源没有返回指定的视频数据范围。');
   return response;
-}
-
-function attributes(line) {
-  const value = line.slice(line.indexOf(':') + 1);
-  return Object.fromEntries([...value.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]+)/g)]
-    .map(([, key, item]) => [key, item.replace(/^"|"$/g, '')]));
 }
 
 function byteRange(value, url, previous) {
@@ -69,11 +65,7 @@ function parsePlaylist(text, base) {
     }
   }
   if (variants.length) {
-    const pixels = item => {
-      const [width = 0, height = 0] = (item.RESOLUTION || '').split('x').map(Number);
-      return width * height;
-    };
-    const best = variants.sort((a, b) => pixels(b) - pixels(a) || Number(b.BANDWIDTH) - Number(a.BANDWIDTH))[0];
+    const best = bestVariant(variants);
     const audio = lines.filter(line => line.startsWith('#EXT-X-MEDIA:')).map(attributes)
       .filter(track => track.TYPE === 'AUDIO' && track['GROUP-ID'] === best.AUDIO);
     if (audio.length && audio.every(track => track.URI)) throw new Error('该线路使用分离音轨，暂不支持合并下载。');

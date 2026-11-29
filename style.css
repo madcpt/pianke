@@ -29,3 +29,11 @@
   .player-actions { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; column-gap: 9px; }
   .download-panel { font-size: 12px; }
 }
+
+.movie .movie-media {
+  min-height: 1.6em;
+  margin-top: 3px;
+  color: #566b52;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

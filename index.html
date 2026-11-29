@@ -8,10 +8,10 @@
   <meta name="referrer" content="no-referrer">
   <title>片刻 · 搜索你想看的</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css?v=20261119b">
+  <link rel="stylesheet" href="./style.css?v=20261129">
   <script src="./vendor/crypto-js.js" defer></script>
   <script src="./vendor/hls.min.js" defer></script>
-  <script type="module" src="./app.js?v=20261119b"></script>
+  <script type="module" src="./app.js?v=20261129"></script>
 </head>
 <body>
   <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gate-title">
@@ -40,6 +40,7 @@
         <input id="query" type="search" placeholder="搜索电影、剧集、综艺、动漫…" required maxlength="100" enterkeyhint="search">
         <button id="search-button" class="primary" type="submit">搜索<span aria-hidden="true">↗</span></button>
       </form>
+      <label class="precise-toggle"><input id="precise-search" type="checkbox" aria-describedby="source-note"> 精准模式</label>
       <div class="source-bar" role="group" aria-label="选择片源">
         <button type="button" class="source-tab" data-source="olevod" aria-pressed="false">欧乐 <span>流畅</span></button>
         <button type="button" class="source-tab" data-source="feifan" aria-pressed="true">非凡 <span>1080P</span></button>
@@ -55,11 +56,17 @@
         <video id="video" controls playsinline preload="metadata" x-webkit-airplay="allow" aria-label="视频播放器"></video>
         <div id="video-overlay" class="video-overlay"><span id="video-overlay-text">正在加载片源…</span></div>
       </div>
-      <div class="player-toolbar"><p id="playback-status" role="status">选择剧集后播放</p><div class="player-actions"><button id="retry-video" type="button" class="quiet-button">重新加载</button><button id="cast-button" type="button" class="cast-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16V5h16v11M8 20l4-5 4 5z"/></svg><span id="cast-label">投屏</span></button></div></div>
+      <div class="player-toolbar"><p id="playback-status" role="status">选择剧集后播放</p><div class="player-actions"><button id="download-video" type="button" class="quiet-button" disabled>下载原片</button><button id="retry-video" type="button" class="quiet-button">重新加载</button><button id="cast-button" type="button" class="cast-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16V5h16v11M8 20l4-5 4 5z"/></svg><span id="cast-label">投屏</span></button></div></div>
       <p id="playback-error" class="error-message" role="alert" hidden></p>
       <div class="episode-header"><h3>选集</h3><span id="episode-count" class="muted"></span></div>
       <div id="episodes" class="episodes" aria-label="选择剧集"></div>
     </section>
+
+    <div id="download-panel" class="download-panel" hidden>
+      <p id="download-status" role="status"></p>
+      <button id="cancel-download" type="button" class="quiet-button" hidden>取消下载</button>
+      <a id="save-download" class="quiet-button" hidden>保存文件</a>
+    </div>
 
     <section id="results-section" class="results-section" aria-labelledby="results-title" hidden>
       <div class="section-head"><div><h2 id="results-title">搜索结果</h2></div><span id="results-count" class="muted"></span></div>

@@ -1,5 +1,6 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js';
+import * as feifan from './feifan.js?v=20261129';
+import { searchExact } from './search.js';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360 为备选。
 // 三源共用同一道门禁；非凡/360 经同一 Worker 代理（src 区分上游）。
@@ -10,10 +11,15 @@ const SOURCES = {
   lianti: { label: '360', adapter: feifan.lianti, needsProxy: true, note: '360 · 备用高清源、直连可播' },
 };
 let currentSource = 'feifan';
-const active = () => SOURCES[currentSource].adapter;
 
 const $ = id => document.getElementById(id);
 const video = $('video');
+const preciseSearch = $('precise-search');
+const downloadButton = $('download-video');
+const downloadPanel = $('download-panel');
+const downloadStatus = $('download-status');
+const cancelDownload = $('cancel-download');
+const saveDownload = $('save-download');
 
 // ---- 访问码门禁 ----
 // 专属链接形如 ?k=访问码；校验通过后把码存本地，之后自动解锁。
@@ -77,6 +83,8 @@ gateForm.addEventListener('submit', event => {
 });
 
 let searchController, detailController, hls, selectedMovie, selectedEpisode;
+let selectedSource, selectedPrecise, downloadController;
+let finishedDownload;
 let query = '', page = 0, total = 0, shown = 0, streamVersion = 0;
 let resultsLoading = false, retrying = false, stalls = 0, loadingTimer;
 const help = $('help-dialog');
@@ -132,6 +140,7 @@ function clearStream() {
 function closePlayer() {
   detailController?.abort();
   selectedMovie = selectedEpisode = null;
+  downloadButton.disabled = true;
   clearStream();
   $('player-section').hidden = true;
   document.body.classList.remove('video-active');
@@ -148,10 +157,11 @@ function startEpisode(episode, position = 0) {
   overlay('正在连接片源…');
   $('playback-status').textContent = '正在加载 · ' + episode.title;
   for (const button of $('episodes').children) button.setAttribute('aria-pressed', String(Number(button.dataset.index) === episode.index));
-  const url = active().safeMediaUrl(episode.url);
+  const url = SOURCES[selectedSource].adapter.safeMediaUrl(episode.url);
+  downloadButton.disabled = !url || !!downloadController;
   if (!url) { videoError('这个片源没有可用的 HTTPS 视频地址，请选择其他剧集。'); return; }
   // Native HLS keeps the actual HTTPS media URL on the video element, enabling AirPlay.
-  if (video.canPlayType('application/vnd.apple.mpegurl')) {
+  if (/\.(mp4|webm|mov|m4v|ts)$/i.test(new URL(url).pathname) || video.canPlayType('application/vnd.apple.mpegurl')) {
     video.src = url;
     video.load();
   } else if (globalThis.Hls?.isSupported()) {
@@ -163,7 +173,7 @@ function startEpisode(episode, position = 0) {
         $('playback-status').textContent = '网络不稳定，正在重试…';
         instance.startLoad();
       } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && stalls++ < 2) instance.recoverMediaError();
-      else videoError(`${SOURCES[currentSource].label}片源加载失败。请点“重新加载”，或稍后再试。`);
+      else videoError(`${SOURCES[selectedMovie.playbackSource || selectedSource].label}片源加载失败。请点“重新加载”，或稍后再试。`);
     });
     hls.loadSource(url);
     hls.attachMedia(video);
@@ -181,11 +191,15 @@ function startEpisode(episode, position = 0) {
   });
 }
 
-async function openMovie(id, trigger) {
+async function openMovie(id, source, exact, trigger) {
   detailController?.abort();
   const controller = new AbortController(); detailController = controller;
+  const { adapter } = SOURCES[source];
   clearStream();
   selectedMovie = selectedEpisode = null;
+  selectedSource = source;
+  selectedPrecise = exact;
+  downloadButton.disabled = true;
   $('player-section').hidden = false;
   document.body.classList.add('video-active');
   $('video-title').textContent = trigger?.dataset.name || '正在获取片源…';
@@ -195,23 +209,23 @@ async function openMovie(id, trigger) {
   videoError(''); overlay('正在获取片源…');
   $('player-section').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   try {
-    const movie = await active().movieDetails(id, controller.signal);
+    const movie = await adapter.movieDetails(id, controller.signal, { fallback: !exact });
     if (controller.signal.aborted) return;
     selectedMovie = movie;
     $('video-title').textContent = movie.name;
     document.title = `${movie.name} · 片刻`;
-    $('video-meta').textContent = [movie.year, movie.area, movie.typeIdName, movie.lang].filter(Boolean).join(' / ');
+    $('video-meta').textContent = [SOURCES[movie.playbackSource || source].label, movie.year, movie.area, movie.typeIdName, movie.lang].filter(Boolean).join(' / ');
     $('episode-count').textContent = `${movie.urls.length} 集`;
     for (const episode of movie.urls) {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'episode';
       button.textContent = episode.title || `第 ${episode.index} 集`;
       button.dataset.index = episode.index; button.setAttribute('aria-pressed', 'false');
-      button.disabled = !!episode.vip || !active().safeMediaUrl(episode.url);
+      button.disabled = !!episode.vip || !adapter.safeMediaUrl(episode.url);
       if (episode.vip) { button.textContent += ' · VIP'; button.title = '此片源需要会员'; }
       button.addEventListener('click', () => startEpisode(episode));
       $('episodes').append(button);
     }
-    const first = movie.urls.find(episode => !episode.vip && active().safeMediaUrl(episode.url));
+    const first = movie.urls.find(episode => !episode.vip && adapter.safeMediaUrl(episode.url));
     if (first) startEpisode(first);
     else videoError('这个内容没有可直接播放的公开片源，可能需要会员。');
   } catch (error) {
@@ -227,7 +241,7 @@ $('retry-video').addEventListener('click', async () => {
   $('retry-video').disabled = true;
   $('playback-status').textContent = '正在刷新片源…';
   try {
-    const fresh = await active().movieDetails(movieId);
+    const fresh = await SOURCES[selectedSource].adapter.movieDetails(movieId, detailController.signal, { fallback: !selectedPrecise });
     if (version !== streamVersion || selectedMovie?.id !== movieId) return;
     selectedMovie = fresh;
     const episode = fresh.urls.find(item => item.index === episodeIndex && !item.vip);
@@ -235,6 +249,56 @@ $('retry-video').addEventListener('click', async () => {
     startEpisode(episode, position);
   } catch (error) { if (version === streamVersion) videoError(error.message); }
   finally { retrying = false; $('retry-video').disabled = false; }
+});
+
+cancelDownload.addEventListener('click', () => downloadController?.abort());
+downloadButton.addEventListener('click', async () => {
+  if (!selectedEpisode || selectedEpisode.vip || downloadController) return;
+  const url = SOURCES[selectedSource].adapter.safeMediaUrl(selectedEpisode.url);
+  if (!url) return;
+  const source = SOURCES[selectedMovie.playbackSource || selectedSource].label;
+  const title = [selectedMovie.name, selectedEpisode.title, source].filter(Boolean).join(' - ');
+  const controller = new AbortController();
+  downloadController = controller;
+  downloadButton.disabled = true;
+  downloadPanel.hidden = cancelDownload.hidden = false;
+  saveDownload.hidden = true;
+  if (finishedDownload) {
+    const previous = finishedDownload;
+    URL.revokeObjectURL(saveDownload.href);
+    saveDownload.removeAttribute('href');
+    finishedDownload = undefined;
+    setTimeout(() => previous.remove?.(), 300000);
+  }
+  downloadStatus.textContent = `正在准备 ${title}…`;
+  let shownProgress = '';
+  try {
+    const { downloadMedia } = await import('./download.js');
+    finishedDownload = await downloadMedia(url, title, {
+      signal: controller.signal,
+      onProgress(done, total) {
+        const progress = total ? `${Math.floor(done * 100 / total)}%` : `${Math.floor(done / 1048576)} MB`;
+        if (progress === shownProgress) return;
+        shownProgress = progress;
+        downloadStatus.textContent = `正在下载 ${title} · ${progress}`;
+      },
+    });
+    saveDownload.href = URL.createObjectURL(finishedDownload.file);
+    saveDownload.download = finishedDownload.name;
+    saveDownload.hidden = false;
+    saveDownload.click();
+    downloadStatus.textContent = `${title} 已准备好，可在浏览器下载记录中查看。`;
+  } catch (error) {
+    downloadStatus.textContent = controller.signal.aborted ? '已取消下载。'
+      : error.name === 'AbortError' || error.name === 'TimeoutError' ? '连接片源超时，请重试。'
+      : error instanceof TypeError ? '无法读取片源下载数据，请尝试其他片源。'
+      : error.name === 'QuotaExceededError' ? '浏览器存储空间不足，无法保存原片。'
+      : `下载失败。 ${error.message}`;
+  } finally {
+    downloadController = undefined;
+    cancelDownload.hidden = true;
+    downloadButton.disabled = !selectedEpisode || !SOURCES[selectedSource].adapter.safeMediaUrl(selectedEpisode.url);
+  }
 });
 for (const event of ['loadedmetadata', 'canplay']) video.addEventListener(event, () => {
   if (!selectedEpisode) return;
@@ -247,13 +311,14 @@ video.addEventListener('pause', () => { if (selectedEpisode && !video.ended) $('
 video.addEventListener('error', () => { if (selectedEpisode && !hls && video.error) videoError('视频源暂时无法播放，请点“重新加载”重试。'); });
 video.addEventListener('ended', () => { $('playback-status').textContent = '本集播放结束'; });
 
-function appendResults(items) {
+function appendResults(items, source, exact = false) {
+  const { label, adapter } = SOURCES[source];
   for (const item of items) {
     const button = document.createElement('button'); button.type = 'button'; button.className = 'movie'; button.dataset.name = item.name;
-    button.setAttribute('aria-label', `播放 ${item.name}`);
+    button.setAttribute('aria-label', exact ? `播放 ${item.name} · ${label}` : `播放 ${item.name}`);
     const poster = document.createElement('div'); poster.className = 'poster';
     const placeholder = document.createElement('span'); placeholder.className = 'poster-placeholder'; placeholder.textContent = '片刻'; placeholder.setAttribute('aria-hidden', 'true'); poster.append(placeholder);
-    const src = active().imageUrl(item);
+    const src = adapter.imageUrl(item);
     if (src) {
       const img = document.createElement('img'); img.src = src; img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
       img.addEventListener('error', () => img.remove(), { once: true }); poster.append(img);
@@ -261,8 +326,8 @@ function appendResults(items) {
     if (Number(item.score) > 0) { const score = document.createElement('span'); score.className = 'score'; score.textContent = Number(item.score).toFixed(1); poster.append(score); }
     if (item.remarks || item.vip) { const remark = document.createElement('span'); remark.className = 'remark'; remark.textContent = [item.remarks, item.vip ? 'VIP' : ''].filter(Boolean).join(' · '); poster.append(remark); }
     const title = document.createElement('h3'); title.textContent = item.name;
-    const meta = document.createElement('p'); meta.textContent = [item.year, item.area].filter(Boolean).join(' / ');
-    button.append(poster, title, meta); button.addEventListener('click', () => openMovie(item.id, button));
+    const meta = document.createElement('p'); meta.textContent = [exact && label, item.year, item.area].filter(Boolean).join(' / ');
+    button.append(poster, title, meta); button.addEventListener('click', () => openMovie(item.id, source, exact, button));
     $('results').append(button);
   }
 }
@@ -271,11 +336,17 @@ async function runSearch(nextQuery, append = false) {
   if (append && resultsLoading) return;
   searchController?.abort();
   const controller = new AbortController(); searchController = controller;
+  const exact = preciseSearch.checked;
+  const source = currentSource;
   if (!append) {
     query = nextQuery; page = 0; shown = 0; total = 0;
     $('results').replaceChildren();
     closePlayer();
-    const url = new URL(location.href); url.searchParams.set('q', query); history.replaceState(null, '', url);
+    const url = new URL(location.href);
+    url.searchParams.set('q', query);
+    if (exact) url.searchParams.set('exact', '1');
+    else url.searchParams.delete('exact');
+    history.replaceState(null, '', url);
   }
   resultsLoading = true;
   $('load-more').disabled = true; $('search-button').setAttribute('aria-busy', 'true');
@@ -283,13 +354,28 @@ async function runSearch(nextQuery, append = false) {
   document.body.classList.add('has-results');
   $('results-title').textContent = `“${query}”`;
   $('results-count').textContent = '';
-  $('search-status').textContent = append ? '正在加载更多…' : `正在搜索${SOURCES[currentSource].label}片源…`;
+  $('search-status').textContent = exact ? '正在搜索欧乐、非凡和 360…'
+    : append ? '正在加载更多…' : `正在搜索${SOURCES[source].label}片源…`;
   $('load-more').hidden = true;
   try {
-    const result = await active().searchMovies(query, page + 1, controller.signal);
+    if (exact) {
+      const failed = await searchExact(SOURCES, nextQuery, controller.signal, (resultSource, items) => {
+        appendResults(items, resultSource, true);
+        shown += items.length;
+        $('results-count').textContent = `已找到 ${shown} 条`;
+      });
+      $('results-count').textContent = `共 ${shown} 条`;
+      $('search-status').textContent = failed.length
+        ? `${failed.map(key => SOURCES[key].label).join('、')}未完成搜索，当前结果可能不完整。`
+        : shown ? '' : '三个源均未找到片名完全一致的结果。';
+      $('load-more').hidden = !failed.length;
+      $('load-more').textContent = '重试精准搜索';
+      return;
+    }
+    const result = await SOURCES[source].adapter.searchMovies(query, page + 1, controller.signal);
     if (controller.signal.aborted) return;
     page = result.page; total = result.total; shown += result.items.length;
-    appendResults(result.items);
+    appendResults(result.items, source);
     $('results-count').textContent = `共 ${total} 部`;
     $('search-status').textContent = shown ? '' : '没有找到相关片源，试试更短的片名或其他关键词。';
     $('load-more').hidden = shown >= total || result.items.length === 0;
@@ -314,13 +400,30 @@ $('search-form').addEventListener('submit', event => {
   if (value) runSearch(value);
   else $('query').focus();
 });
-$('load-more').addEventListener('click', () => runSearch(query, true));
+$('load-more').addEventListener('click', () => runSearch(query, !preciseSearch.checked));
 
 // ---- 片源切换与代理配置 ----
 const proxyDialog = $('proxy-dialog');
 const proxyInput = $('proxy-url');
 const proxyError = $('proxy-error');
 const sourceTabs = document.querySelectorAll('[data-source]');
+const sourceNote = $('source-note');
+
+function updateSearchMode() {
+  const exact = preciseSearch.checked;
+  for (const tab of sourceTabs) tab.hidden = exact;
+  const input = $('query');
+  input.placeholder = exact ? '输入完整片名…' : '搜索电影、剧集、综艺、动漫…';
+  const source = SOURCES[currentSource];
+  const needsSetup = source.needsProxy && !feifan.isProxyConfigured();
+  sourceNote.textContent = exact ? '同时搜索欧乐、非凡和 360，只显示同名结果。'
+    : needsSetup ? `${source.label}源需先配置一个免费代理（见下方说明）。` : source.note;
+}
+preciseSearch.addEventListener('change', () => {
+  updateSearchMode();
+  const value = $('query').value.trim() || query;
+  if (value) runSearch(value);
+});
 
 function showProxyError(text) {
   proxyError.textContent = text || '';
@@ -338,10 +441,7 @@ function setActiveSource(name) {
   if (!SOURCES[name]) return;
   currentSource = name;
   for (const tab of sourceTabs) tab.setAttribute('aria-pressed', String(tab.dataset.source === name));
-  const needsSetup = SOURCES[name].needsProxy && !feifan.isProxyConfigured();
-  $('source-note').textContent = needsSetup
-    ? `${SOURCES[name].label}源需先配置一个免费代理（见下方说明）。`
-    : SOURCES[name].note;
+  updateSearchMode();
   if (query) runSearch(query);
 }
 for (const tab of sourceTabs) {
@@ -376,7 +476,8 @@ function bootstrap() {
     currentSource = initialSource;
     for (const tab of sourceTabs) tab.setAttribute('aria-pressed', String(tab.dataset.source === currentSource));
   }
-  $('source-note').textContent = SOURCES[currentSource].note;
+  preciseSearch.checked = params.get('exact') === '1';
+  updateSearchMode();
   const initialQuery = params.get('q')?.trim().slice(0, 100);
   if (initialQuery) { $('query').value = initialQuery; runSearch(initialQuery); }
 }

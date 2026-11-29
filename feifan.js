@@ -120,10 +120,6 @@ function scoreLine(line) {
   return score;
 }
 
-function normalizeName(name) {
-  return String(name || '').replace(/\s+/g, '').toLowerCase();
-}
-
 function toMovie(item) {
   const episodes = parsePlayUrl(item);
   return {
@@ -144,7 +140,8 @@ async function searchFrom(src, query, page, signal) {
   const body = await request({ src, wd: query, pg: page, pagesize: 20 }, signal);
   const list = body.list || [];
   const total = Number(body.total || 0);
-  return { items: list.map(toMovie), total, page };
+  const pageCount = Number(body.pagecount || 0);
+  return { items: list.map(toMovie), total, page, pageCount };
 }
 
 export async function searchMovies(query, page = 1, signal) {
@@ -179,10 +176,10 @@ async function fallbackUrls(name, year, originalUrls, signal) {
   try {
     const body = await request({ src: 'lianti', wd: name }, signal);
     const list = body.list || [];
-    const target = list.find(item => normalizeName(item.vod_name) === normalizeName(name))
-      || list.find(item => normalizeName(item.vod_name).includes(normalizeName(name)))
-      || list[0];
-    if (!target) return null;
+    const matches = list.filter(item => item.vod_name === name &&
+      (!year || String(item.vod_year || '') === String(year)));
+    if (matches.length !== 1) return null;
+    const [target] = matches;
     const detail = await request({ src: 'lianti', ac: 'detail', ids: target.vod_id }, signal);
     const movie = toMovie((detail.list || [])[0] || {});
     if (!movie.urls.length) return null;
@@ -209,14 +206,14 @@ async function detailsFrom(src, id, signal, mayFallback) {
     const backup = await fallbackUrls(movie.name, movie.year, movie.urls, signal);
     if (backup?.length) {
       movie.urls = backup;
-      movie.pic = movie.pic || '';
+      movie.playbackSource = 'lianti';
     }
   }
   return movie;
 }
 
-export async function movieDetails(id, signal) {
-  return detailsFrom('feifan', id, signal, true);
+export async function movieDetails(id, signal, { fallback = true } = {}) {
+  return detailsFrom('feifan', id, signal, fallback);
 }
 
 // 360（联体）源适配器：与非凡共用代理、邀请码和解析逻辑，仅上游不同（src=lianti）。

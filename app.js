@@ -1,5 +1,5 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261130c';
+import * as feifan from './feifan.js?v=20261130d';
 import { searchExact } from './search.js';
 import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js';
 
@@ -586,22 +586,25 @@ if (linkCode) {
   gateInput.value = linkCode;
   unlockWith(linkCode);
 } else if (savedCode) {
-  // 本地有码：静默复核（真码可能已改），失败则回落到手动输入。
+  // 本地有码：立即解锁，不让用户对着门禁页等网络往返（那一两秒就是复核请求）。
+  // 同时在后台静默复核（真码可能已改）；若码已失效，再锁回去并提示重新输入。
+  feifan.setInviteCode(savedCode);
+  unlocked = true;
+  gate.hidden = true;
+  document.body.classList.remove('locked');
+  bootstrap();
   (async () => {
     try {
       const ok = await feifan.verifyInvite(savedCode);
-      if (ok) {
-        feifan.setInviteCode(savedCode);
-        unlocked = true;
-        gate.hidden = true;
-        document.body.classList.remove('locked');
-        bootstrap();
-      } else {
-        forgetInvite();
-        gate.hidden = false;
-      }
+      if (!ok) throw new Error('invite expired');
     } catch {
+      // 复核期间用户可能已用新码重新解锁，此时不要覆盖其状态。
+      if (storedInvite() !== savedCode) return;
+      forgetInvite();
+      unlocked = false;
       gate.hidden = false;
+      document.body.classList.add('locked');
+      showGateError('访问码已更新，请重新输入。');
     }
   })();
 } else {

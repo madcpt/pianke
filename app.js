@@ -1,5 +1,5 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261130b';
+import * as feifan from './feifan.js?v=20261130c';
 import { searchExact } from './search.js';
 import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js';
 
@@ -87,6 +87,7 @@ gateForm.addEventListener('submit', event => {
 
 let searchController, detailController, hls, selectedMovie, selectedEpisode;
 let selectedSource, selectedPrecise, downloadController;
+let nativeHlsAttempt = false; // 当前集是否走的原生 HLS（失败时可降级到 hls.js）
 let finishedDownload;
 let query = '', page = 0, total = 0, shown = 0, streamVersion = 0;
 let resultsLoading = false, retrying = false, stalls = 0, loadingTimer;
@@ -151,10 +152,29 @@ function closePlayer() {
 }
 $('close-player').addEventListener('click', closePlayer);
 
+// 用 hls.js 挂载 m3u8（MSE）。原生 HLS 失败时的降级路径。
+function attachHls(url, version) {
+  if (!globalThis.Hls?.isSupported()) return false;
+  hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 30, maxBufferSize: 30 * 1024 * 1024 });
+  const instance = hls;
+  hls.on(Hls.Events.ERROR, (_event, data) => {
+    if (version !== streamVersion || !data.fatal) return;
+    if (data.type === Hls.ErrorTypes.NETWORK_ERROR && stalls++ < 2) {
+      $('playback-status').textContent = '网络不稳定，正在重试…';
+      instance.startLoad();
+    } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && stalls++ < 2) instance.recoverMediaError();
+    else videoError(`${SOURCES[selectedMovie.playbackSource || selectedSource].label}片源加载失败。请点“重新加载”，或稍后再试。`);
+  });
+  hls.loadSource(url);
+  hls.attachMedia(video);
+  return true;
+}
+
 function startEpisode(episode, position = 0) {
   clearStream();
   selectedEpisode = episode;
   retrying = false; stalls = 0;
+  nativeHlsAttempt = false;
   const version = streamVersion;
   videoError('');
   overlay('正在连接片源…');
@@ -164,22 +184,16 @@ function startEpisode(episode, position = 0) {
   downloadButton.disabled = !url || !!downloadController;
   if (!url) { videoError('这个片源没有可用的 HTTPS 视频地址，请选择其他剧集。'); return; }
   // Native HLS keeps the actual HTTPS media URL on the video element, enabling AirPlay.
-  if (/\.(mp4|webm|mov|m4v|ts)$/i.test(new URL(url).pathname) || video.canPlayType('application/vnd.apple.mpegurl')) {
+  // Some Chromium builds report "maybe" but can't handle AES-128/key edge cases; fall back to hls.js on error.
+  if (/\.(mp4|webm|mov|m4v|ts)$/i.test(new URL(url).pathname)) {
     video.src = url;
     video.load();
-  } else if (globalThis.Hls?.isSupported()) {
-    hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 30, maxBufferSize: 30 * 1024 * 1024 });
-    const instance = hls;
-    hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (version !== streamVersion || !data.fatal) return;
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && stalls++ < 2) {
-        $('playback-status').textContent = '网络不稳定，正在重试…';
-        instance.startLoad();
-      } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && stalls++ < 2) instance.recoverMediaError();
-      else videoError(`${SOURCES[selectedMovie.playbackSource || selectedSource].label}片源加载失败。请点“重新加载”，或稍后再试。`);
-    });
-    hls.loadSource(url);
-    hls.attachMedia(video);
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    nativeHlsAttempt = true;
+    video.src = url;
+    video.load();
+  } else if (attachHls(url, version)) {
+    /* hls.js attached */
   } else { videoError('当前浏览器不支持此视频格式，请使用 Safari 或新版 Chrome。'); return; }
   loadingTimer = setTimeout(() => {
     if (version === streamVersion && video.readyState < 2) videoError('视频加载较慢或片源不可用。请点击“重新加载”重试。');
@@ -311,7 +325,29 @@ for (const event of ['loadedmetadata', 'canplay']) video.addEventListener(event,
 video.addEventListener('playing', () => { if (!selectedEpisode) return; clearTimeout(loadingTimer); overlay(''); videoError(''); $('playback-status').textContent = '正在播放 · ' + selectedEpisode.title; });
 video.addEventListener('waiting', () => { if (selectedEpisode) $('playback-status').textContent = '正在缓冲…'; });
 video.addEventListener('pause', () => { if (selectedEpisode && !video.ended) $('playback-status').textContent = '已暂停'; });
-video.addEventListener('error', () => { if (selectedEpisode && !hls && video.error) videoError('视频源暂时无法播放，请点“重新加载”重试。'); });
+video.addEventListener('error', () => {
+  if (!selectedEpisode || !video.error) return;
+  // 原生 HLS 在部分 Chrome 内核上处理不了 AES-128/相对路径 key 等，降级到 hls.js 重试一次。
+  if (nativeHlsAttempt && !hls && globalThis.Hls?.isSupported()) {
+    nativeHlsAttempt = false;
+    const url = SOURCES[selectedSource].adapter.safeMediaUrl(selectedEpisode.url);
+    const position = video.currentTime || 0;
+    if (url) {
+      clearTimeout(loadingTimer);
+      videoError('');
+      video.removeAttribute('src');
+      video.load();
+      attachHls(url, streamVersion);
+      overlay('正在切换播放内核…');
+      if (position > 0) video.addEventListener('loadedmetadata', () => {
+        video.currentTime = Math.min(position, Math.max(0, video.duration - 1));
+      }, { once: true });
+      video.play().catch(() => {});
+      return;
+    }
+  }
+  if (!hls) videoError('视频源暂时无法播放，请点“重新加载”重试。');
+});
 video.addEventListener('ended', () => { $('playback-status').textContent = '本集播放结束'; });
 
 let metadataController;

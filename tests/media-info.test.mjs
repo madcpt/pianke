@@ -18,6 +18,15 @@ test('reads the highest HLS resolution and the matching VOD duration without fet
   assert.equal(formatMediaInfo(info, '第01集'), '1920×800 · 45:43 · 第01集');
 });
 
+test('keeps a variant resolution even when the best variant url is not https', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(
+    '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000,RESOLUTION=640x360\nhttp://media.example/low.m3u8\n'
+    + '#EXT-X-STREAM-INF:BANDWIDTH=9000,RESOLUTION=1920x1080\nhttp://media.example/high.m3u8\n'
+    + '#EXTINF:1800.3,\nhigh.ts\n#EXT-X-ENDLIST\n'));
+  const info = await inspectMedia('https://media.example/master.m3u8', new AbortController().signal);
+  assert.equal(formatMediaInfo(info), '1920×1080 · 30:00');
+});
+
 test('reports available fields and picks the first public playable episode', () => {
   assert.equal(formatMediaInfo({ duration: 3661.2 }), '1:01:01');
   assert.equal(formatMediaInfo({ width: 1280, height: 720, duration: Infinity }), '1280×720');

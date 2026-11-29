@@ -29,14 +29,19 @@ async function playlistInfo(url, signal, info) {
         pending = undefined;
       }
     }
+    // 分辨率可能出现在任意一条 variant 上。先从所有 variant 汇总最高分辨率，
+    // 避免最佳线路 URL 非 https 而提前返回时，把已经解析到的分辨率也一起丢掉。
+    const sharpest = variants.reduce((acc, variant) => {
+      const size = resolution(variant);
+      return size.width > 0 && size.height > 0 && size.width * size.height > acc.width * acc.height ? size : acc;
+    }, { width: 0, height: 0 });
+    if (sharpest.width > 0 && sharpest.height > 0) Object.assign(info, sharpest);
     const best = bestVariant(variants);
     if (!best || !best.url.startsWith('https:')) {
       if (lines.includes('#EXT-X-ENDLIST') && Number.isFinite(duration) && duration > 0) info.duration = duration;
       info.mediaUrl = url;
       return;
     }
-    const size = resolution(best);
-    if (size.width > 0 && size.height > 0) Object.assign(info, size);
     url = best.url;
     info.mediaUrl = url;
   }
@@ -48,12 +53,15 @@ function readVideo(url, isHls, signal) {
     const Hls = globalThis.Hls;
     let hls;
     let finished = false;
+    let hint = { width: 0, height: 0 }; // hls.js 的 level 元数据里常带分辨率，无需等解码出帧
+    let retries = 0;
     video.preload = 'metadata';
     video.muted = true;
     function finish() {
       if (finished) return;
       finished = true;
-      const { videoWidth: width, videoHeight: height, duration } = video;
+      let { videoWidth: width, videoHeight: height, duration } = video;
+      if (!width && !height && hint.width && hint.height) { width = hint.width; height = hint.height; }
       signal.removeEventListener('abort', finish);
       video.removeEventListener('loadedmetadata', finish);
       video.removeEventListener('error', finish);
@@ -68,7 +76,21 @@ function readVideo(url, isHls, signal) {
     video.addEventListener('error', finish, { once: true });
     if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && Hls?.isSupported()) {
       hls = new Hls({ maxBufferLength: 2, maxMaxBufferLength: 4, startLevel: 0 });
-      hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) finish(); });
+      // MANIFEST_PARSED 阶段就能从 level 拿到分辨率，比等首帧解码快且稳。
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const level = (hls.levels || []).filter(l => l.width > 0 && l.height > 0)
+          .sort((a, b) => b.width * b.height - a.width * a.height)[0];
+        if (level) hint = { width: level.width, height: level.height };
+      });
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (!data.fatal || finished) return;
+        // 探测阶段偶发的网络/媒体错误常见，重试一次再放弃，提升分辨率命中率。
+        if (retries++ < 1) {
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          else finish();
+        } else finish();
+      });
       hls.loadSource(url);
       hls.attachMedia(video);
     } else {
@@ -87,7 +109,7 @@ export async function inspectMedia(url, signal) {
   }
   signal.throwIfAborted();
   if (!info.width || !info.duration) {
-    const native = await readVideo(info.mediaUrl || url, info.hls, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+    const native = await readVideo(info.mediaUrl || url, info.hls, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
     if (!info.width && native.width > 0 && native.height > 0) {
       info.width = native.width;
       info.height = native.height;

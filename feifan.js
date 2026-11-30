@@ -245,3 +245,36 @@ export function safeMediaUrl(value) {
     return url.protocol === 'https:' ? url.href : null;
   } catch { return null; }
 }
+
+// ---- 共享播放历史（经 Worker 的 KV 端点）----
+function historyUrl() {
+  const url = new URL(proxyBase);
+  url.searchParams.set('action', 'history');
+  if (inviteCode) url.searchParams.set('k', inviteCode);
+  return url.toString();
+}
+
+export async function fetchHistory(signal) {
+  const response = await fetch(historyUrl(), {
+    mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal,
+  });
+  if (response.status === 403) throw new Error('访问码无效或已失效，请重新进入。');
+  if (!response.ok) throw new Error('读取历史失败，请稍后重试。');
+  const body = await response.json();
+  if (!body.ok) throw new Error('历史服务返回异常。');
+  return Array.isArray(body.items) ? body.items : [];
+}
+
+export async function pushHistory(item, signal) {
+  const response = await fetch(historyUrl(), {
+    method: 'POST',
+    mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ item }),
+  });
+  if (response.status === 403) throw new Error('访问码无效或已失效，请重新进入。');
+  if (!response.ok) throw new Error('上报历史失败。');
+  const body = await response.json();
+  if (!body.ok) throw new Error('历史服务返回异常。');
+  return body.item;
+}

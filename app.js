@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261130h';
+import * as feifan from './feifan.js?v=20261130i';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130h';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130i';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -23,6 +23,14 @@ const downloadPanel = $('download-panel');
 const downloadStatus = $('download-status');
 const cancelDownload = $('cancel-download');
 const saveDownload = $('save-download');
+
+// ---- 设备昵称：本机可自定义，随历史一起上报 ----
+function deviceName() {
+  try { return localStorage.getItem(DEVICE_KEY)?.trim() || ''; } catch { return ''; }
+}
+function saveDeviceName(name) {
+  try { localStorage.setItem(DEVICE_KEY, name); } catch { /* storage disabled */ }
+}
 
 // ---- 访问码门禁 ----
 // 专属链接形如 ?k=访问码；校验通过后把码存本地，之后自动解锁。
@@ -91,6 +99,10 @@ let nativeHlsAttempt = false; // 当前集是否走的原生 HLS（失败时可�
 let finishedDownload;
 let query = '', page = 0, total = 0, shown = 0, streamVersion = 0;
 let resultsLoading = false, retrying = false, stalls = 0, loadingTimer, progressWriteTimer;
+const DEVICE_KEY = 'pianke-device-name';
+const historyDialog = $('history-dialog');
+const historyList = $('history-list');
+let historyController, historyLoaded = false;
 const help = $('help-dialog');
 const airplaySupported = typeof video.webkitShowPlaybackTargetPicker === 'function';
 const remoteSupported = !!video.remote && typeof video.remote.prompt === 'function';
@@ -217,6 +229,7 @@ function startEpisode(episode, position = 0) {
   retrying = false; stalls = 0;
   nativeHlsAttempt = false;
   syncUrl({ play: true, time: position }); // 记录当前影片与集，进度按起播位置写入
+  reportHistory(position); // 上报到共享历史
   const version = streamVersion;
   videoError('');
   overlay('正在连接片源…');
@@ -609,6 +622,105 @@ $('proxy-save').addEventListener('click', () => {
   } catch (error) {
     showProxyError(error.message);
   }
+});
+
+// ---- 共享播放历史 ----
+function reportHistory(position = 0) {
+  if (!unlocked || !selectedMovie || !selectedEpisode) return;
+  const item = {
+    v: selectedMovie.id,
+    n: selectedMovie.name,
+    src: selectedSource,
+    e: selectedEpisode.index,
+    et: selectedEpisode.title || `第 ${selectedEpisode.index} 集`,
+    t: Math.floor(position) || 0,
+    by: deviceName() || '匿名设备',
+    at: Date.now(),
+  };
+  feifan.pushHistory(item).catch(() => { /* 上报失败不影响播放 */ });
+}
+
+function formatHistoryTime(at) {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = Date.now();
+  const diff = now - at;
+  if (diff < 60000) return '刚刚';
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
+  if (diff < 86400000 && date.getDate() === new Date(now).getDate()) return `${Math.floor(diff / 3600000)} 小时前`;
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+function renderHistory(items) {
+  historyList.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = '还没有观看记录。播放任意影片后会出现在这里。';
+    historyList.append(empty);
+    return;
+  }
+  for (const item of items) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'history-item';
+    const title = document.createElement('span');
+    title.className = 'history-title';
+    title.textContent = item.n || '未命名';
+    const meta = document.createElement('span');
+    meta.className = 'history-meta';
+    const parts = [SOURCES[item.src]?.label, item.et, item.t > 0 ? `看到 ${Math.floor(item.t / 60)} 分钟` : '', item.by].filter(Boolean);
+    meta.textContent = parts.join(' · ');
+    const time = document.createElement('span');
+    time.className = 'history-time';
+    time.textContent = formatHistoryTime(item.at);
+    button.append(title, meta, time);
+    button.addEventListener('click', () => {
+      if (!SOURCES[item.src]) return;
+      historyDialog.close();
+      openMovie(item.v, item.src, true, null, { index: item.e, position: item.t || 0 });
+    });
+    historyList.append(button);
+  }
+}
+
+async function loadHistory() {
+  historyController?.abort();
+  historyController = new AbortController();
+  const loading = document.createElement('p');
+  loading.className = 'history-empty';
+  loading.textContent = '加载中…';
+  historyList.replaceChildren(loading);
+  try {
+    const items = await feifan.fetchHistory(historyController.signal);
+    if (historyController.signal.aborted) return;
+    historyLoaded = true;
+    renderHistory(items);
+  } catch (error) {
+    if (historyController.signal.aborted) return;
+    const failed = document.createElement('p');
+    failed.className = 'history-empty';
+    failed.textContent = error.message || '加载历史失败，请稍后重试。';
+    historyList.replaceChildren(failed);
+  }
+}
+
+$('history-button').addEventListener('click', () => {
+  $('device-name').value = deviceName();
+  $('device-name-status').hidden = true;
+  historyDialog.showModal();
+  loadHistory();
+});
+$('history-close').addEventListener('click', () => historyDialog.close());
+historyDialog.addEventListener('click', event => {
+  if (event.target === historyDialog) historyDialog.close();
+});
+$('device-name-save').addEventListener('click', () => {
+  const value = $('device-name').value.trim().slice(0, 24) || '匿名设备';
+  saveDeviceName(value);
+  const status = $('device-name-status');
+  status.textContent = '已保存到本机';
+  status.hidden = false;
 });
 
 function bootstrap() {

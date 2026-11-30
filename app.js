@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261130g';
+import * as feifan from './feifan.js?v=20261130h';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130g';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130h';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -372,6 +372,7 @@ video.addEventListener('playing', () => { if (!selectedEpisode) return; clearTim
 video.addEventListener('waiting', () => { if (selectedEpisode) $('playback-status').textContent = '正在缓冲…'; });
 video.addEventListener('pause', () => { if (!selectedEpisode) return; if (!video.ended) $('playback-status').textContent = '已暂停'; queueProgressWrite(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && selectedEpisode) syncUrl({ play: true, time: video.currentTime }); });
+window.addEventListener('pagehide', () => { if (selectedEpisode) syncUrl({ play: true, time: video.currentTime }); }); // 刷新/关闭瞬间同步保存，不等节流
 video.addEventListener('error', () => {
   if (!selectedEpisode || !video.error) return;
   // 原生 HLS 在部分 Chrome 内核上处理不了 AES-128/相对路径 key 等，降级到 hls.js 重试一次。

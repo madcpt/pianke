@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261130e';
+import * as feifan from './feifan.js?v=20261130f';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130e';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130f';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -155,7 +155,12 @@ $('close-player').addEventListener('click', closePlayer);
 // 用 hls.js 挂载 m3u8（MSE）。原生 HLS 失败时的降级路径。
 function attachHls(url, version) {
   if (!globalThis.Hls?.isSupported()) return false;
-  hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 30, maxBufferSize: 30 * 1024 * 1024 });
+  // 缓冲调大 + 提前拉取下一段：吸收源站网络抖动，减少播放中卡顿。
+  hls = new Hls({
+    maxBufferLength: 60, maxMaxBufferLength: 120,
+    backBufferLength: 30, maxBufferSize: 60 * 1024 * 1024,
+    maxLoadingDelay: 8, // 一次加载批次最多预取未来 8 秒的分片
+  });
   const instance = hls;
   hls.on(Hls.Events.ERROR, (_event, data) => {
     if (version !== streamVersion || !data.fatal) return;

@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261130f';
+import * as feifan from './feifan.js?v=20261130g';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130f';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130g';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -90,7 +90,7 @@ let selectedSource, selectedPrecise, downloadController;
 let nativeHlsAttempt = false; // 当前集是否走的原生 HLS（失败时可降级到 hls.js）
 let finishedDownload;
 let query = '', page = 0, total = 0, shown = 0, streamVersion = 0;
-let resultsLoading = false, retrying = false, stalls = 0, loadingTimer;
+let resultsLoading = false, retrying = false, stalls = 0, loadingTimer, progressWriteTimer;
 const help = $('help-dialog');
 const airplaySupported = typeof video.webkitShowPlaybackTargetPicker === 'function';
 const remoteSupported = !!video.remote && typeof video.remote.prompt === 'function';
@@ -136,6 +136,7 @@ function videoError(text) {
 function clearStream() {
   streamVersion++;
   clearTimeout(loadingTimer);
+  clearTimeout(progressWriteTimer);
   if (hls) { hls.destroy(); hls = null; }
   video.pause();
   video.removeAttribute('src');
@@ -143,14 +144,49 @@ function clearStream() {
 }
 function closePlayer() {
   detailController?.abort();
+  clearTimeout(progressWriteTimer);
   selectedMovie = selectedEpisode = null;
   downloadButton.disabled = true;
   clearStream();
+  syncUrl({ play: true, time: 0 }); // 关闭播放器时清除 v/e/t
   $('player-section').hidden = true;
   document.body.classList.remove('video-active');
   document.title = '片刻 · 搜索你想看的';
 }
 $('close-player').addEventListener('click', closePlayer);
+
+// ---- URL 状态同步 ----
+// 把搜索条件与播放位置写进 URL：刷新后能原样恢复，回到正在看的那集和进度。
+// 参数：q 搜索词 / exact 精准模式 / src 片源 / v 影片 id / e 集序号 / t 播放秒数。
+function syncUrl({ search, play, time } = {}) {
+  const url = new URL(location.href);
+  if (search) {
+    url.searchParams.set('q', query);
+    url.searchParams.set('exact', preciseSearch.checked ? '1' : '0');
+    url.searchParams.set('src', currentSource);
+  }
+  if (play) {
+    if (selectedMovie) url.searchParams.set('v', selectedMovie.id);
+    else url.searchParams.delete('v');
+    if (selectedEpisode) url.searchParams.set('e', selectedEpisode.index);
+    else url.searchParams.delete('e');
+    if (selectedSource) url.searchParams.set('src', selectedSource);
+  }
+  if (time !== undefined) {
+    const seconds = Math.floor(time);
+    if (seconds > 0) url.searchParams.set('t', seconds);
+    else url.searchParams.delete('t');
+  }
+  history.replaceState(null, '', url);
+}
+
+// 播放进度变化频繁，节流写入，避免每帧都改地址栏。
+function queueProgressWrite() {
+  clearTimeout(progressWriteTimer);
+  progressWriteTimer = setTimeout(() => {
+    if (selectedMovie && selectedEpisode) syncUrl({ play: true, time: video.currentTime });
+  }, 1000);
+}
 
 // 用 hls.js 挂载 m3u8（MSE）。原生 HLS 失败时的降级路径。
 function attachHls(url, version) {
@@ -180,6 +216,7 @@ function startEpisode(episode, position = 0) {
   selectedEpisode = episode;
   retrying = false; stalls = 0;
   nativeHlsAttempt = false;
+  syncUrl({ play: true, time: position }); // 记录当前影片与集，进度按起播位置写入
   const version = streamVersion;
   videoError('');
   overlay('正在连接片源…');
@@ -213,7 +250,7 @@ function startEpisode(episode, position = 0) {
   });
 }
 
-async function openMovie(id, source, exact, trigger) {
+async function openMovie(id, source, exact, trigger, restore) {
   detailController?.abort();
   const controller = new AbortController(); detailController = controller;
   const { adapter } = SOURCES[source];
@@ -247,8 +284,11 @@ async function openMovie(id, source, exact, trigger) {
       button.addEventListener('click', () => startEpisode(episode));
       $('episodes').append(button);
     }
-    const first = firstPlayable(movie, adapter);
-    if (first) startEpisode(first);
+    const target = restore?.index != null
+      ? movie.urls.find(item => item.index === restore.index && !item.vip && adapter.safeMediaUrl(item.url))
+      : undefined;
+    const first = target || firstPlayable(movie, adapter);
+    if (first) startEpisode(first, restore?.position || 0);
     else videoError('这个内容没有可直接播放的公开片源，可能需要会员。');
   } catch (error) {
     if (!controller.signal.aborted) videoError(error.message || '无法获取片源，请重试。');
@@ -327,9 +367,11 @@ for (const event of ['loadedmetadata', 'canplay']) video.addEventListener(event,
   clearTimeout(loadingTimer); overlay('');
   if (video.paused) $('playback-status').textContent = '已就绪 · 点击视频开始播放';
 });
+video.addEventListener('timeupdate', () => { if (selectedEpisode) queueProgressWrite(); });
 video.addEventListener('playing', () => { if (!selectedEpisode) return; clearTimeout(loadingTimer); overlay(''); videoError(''); $('playback-status').textContent = '正在播放 · ' + selectedEpisode.title; });
 video.addEventListener('waiting', () => { if (selectedEpisode) $('playback-status').textContent = '正在缓冲…'; });
-video.addEventListener('pause', () => { if (selectedEpisode && !video.ended) $('playback-status').textContent = '已暂停'; });
+video.addEventListener('pause', () => { if (!selectedEpisode) return; if (!video.ended) $('playback-status').textContent = '已暂停'; queueProgressWrite(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && selectedEpisode) syncUrl({ play: true, time: video.currentTime }); });
 video.addEventListener('error', () => {
   if (!selectedEpisode || !video.error) return;
   // 原生 HLS 在部分 Chrome 内核上处理不了 AES-128/相对路径 key 等，降级到 hls.js 重试一次。
@@ -353,7 +395,10 @@ video.addEventListener('error', () => {
   }
   if (!hls) videoError('视频源暂时无法播放，请点“重新加载”重试。');
 });
-video.addEventListener('ended', () => { $('playback-status').textContent = '本集播放结束'; });
+video.addEventListener('ended', () => {
+  $('playback-status').textContent = '本集播放结束';
+  if (selectedEpisode) syncUrl({ play: true, time: 0 }); // 播完归零，刷新时从头开始
+});
 
 let metadataController;
 let metadataInFlight = 0;
@@ -442,10 +487,7 @@ async function runSearch(nextQuery, append = false) {
     query = nextQuery; page = 0; shown = 0; total = 0;
     $('results').replaceChildren();
     closePlayer();
-    const url = new URL(location.href);
-    url.searchParams.set('q', query);
-    url.searchParams.set('exact', exact ? '1' : '0');
-    history.replaceState(null, '', url);
+    syncUrl({ search: true });
   }
   resultsLoading = true;
   $('load-more').disabled = true; $('search-button').setAttribute('aria-busy', 'true');
@@ -580,6 +622,17 @@ function bootstrap() {
   updateSearchMode();
   const initialQuery = params.get('q')?.trim().slice(0, 100);
   if (initialQuery) { $('query').value = initialQuery; runSearch(initialQuery); }
+
+  // 恢复正在播放的影片、集与进度。完整播放态 = v + e；缺任一则视为无播放态。
+  const videoId = params.get('v')?.trim();
+  const episodeIndex = params.get('e');
+  if (videoId && episodeIndex != null && SOURCES[initialSource]) {
+    const position = Number(params.get('t'));
+    openMovie(videoId, initialSource, preciseSearch.checked, null, {
+      index: Number(episodeIndex),
+      position: Number.isFinite(position) && position > 0 ? position : 0,
+    });
+  }
 }
 
 // 未在门禁文件中直接内联邀请码；校验一律通过 Worker 完成。

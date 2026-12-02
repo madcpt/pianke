@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261130i';
+import * as feifan from './feifan.js?v=20261202a';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261130i';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261202a';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -30,6 +30,31 @@ function deviceName() {
 }
 function saveDeviceName(name) {
   try { localStorage.setItem(DEVICE_KEY, name); } catch { /* storage disabled */ }
+}
+
+// 本地历史镜像：上报时同步写入，规避 KV 最终一致导致的"看不到刚播的记录"。
+function readLocalHistory() {
+  try {
+    const list = JSON.parse(localStorage.getItem(LOCAL_HISTORY_KEY) || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+function writeLocalHistory(item) {
+  try {
+    const list = readLocalHistory().filter(x => !(x.v === item.v && x.src === item.src && x.e === item.e && x.by === item.by));
+    list.unshift(item);
+    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(list.slice(0, HISTORY_LIMIT)));
+  } catch { /* storage disabled */ }
+}
+// 合并本地镜像与服务端共享列表：同一影片+集+设备只留最新一条，按时间倒序。
+function mergeHistory(remote, local) {
+  const map = new Map();
+  for (const item of [...remote, ...local]) {
+    const key = `${item.v}|${item.src}|${item.e}|${item.by}`;
+    const prev = map.get(key);
+    if (!prev || Number(item.at) >= Number(prev.at)) map.set(key, item);
+  }
+  return [...map.values()].sort((a, b) => Number(b.at) - Number(a.at)).slice(0, HISTORY_LIMIT);
 }
 
 // ---- 访问码门禁 ----
@@ -100,6 +125,8 @@ let finishedDownload;
 let query = '', page = 0, total = 0, shown = 0, streamVersion = 0;
 let resultsLoading = false, retrying = false, stalls = 0, loadingTimer, progressWriteTimer;
 const DEVICE_KEY = 'pianke-device-name';
+const LOCAL_HISTORY_KEY = 'pianke-history-local';
+const HISTORY_LIMIT = 100;
 const historyDialog = $('history-dialog');
 const historyList = $('history-list');
 let historyController, historyLoaded = false;
@@ -637,6 +664,7 @@ function reportHistory(position = 0) {
     by: deviceName() || '匿名设备',
     at: Date.now(),
   };
+  writeLocalHistory(item); // 本地镜像立即可见，不等 KV 同步
   feifan.pushHistory(item).catch(() => { /* 上报失败不影响播放 */ });
 }
 
@@ -687,21 +715,29 @@ function renderHistory(items) {
 async function loadHistory() {
   historyController?.abort();
   historyController = new AbortController();
-  const loading = document.createElement('p');
-  loading.className = 'history-empty';
-  loading.textContent = '加载中…';
-  historyList.replaceChildren(loading);
+  // 先同步渲染本地镜像，做到秒级可见（KV 最终一致可能让服务端短暂返回旧值）
+  const local = readLocalHistory();
+  if (local.length) renderHistory(local);
+  else {
+    const loading = document.createElement('p');
+    loading.className = 'history-empty';
+    loading.textContent = '加载中…';
+    historyList.replaceChildren(loading);
+  }
   try {
-    const items = await feifan.fetchHistory(historyController.signal);
+    const remote = await feifan.fetchHistory(historyController.signal);
     if (historyController.signal.aborted) return;
     historyLoaded = true;
-    renderHistory(items);
+    renderHistory(mergeHistory(remote, readLocalHistory()));
   } catch (error) {
     if (historyController.signal.aborted) return;
-    const failed = document.createElement('p');
-    failed.className = 'history-empty';
-    failed.textContent = error.message || '加载历史失败，请稍后重试。';
-    historyList.replaceChildren(failed);
+    // 服务端拉取失败时，若本地有记录就保留显示，不覆盖成错误提示
+    if (!readLocalHistory().length) {
+      const failed = document.createElement('p');
+      failed.className = 'history-empty';
+      failed.textContent = error.message || '加载历史失败，请稍后重试。';
+      historyList.replaceChildren(failed);
+    }
   }
 }
 

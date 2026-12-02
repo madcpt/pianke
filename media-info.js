@@ -57,30 +57,37 @@ function readVideo(url, isHls, signal) {
     let retries = 0;
     video.preload = 'metadata';
     video.muted = true;
-    function finish() {
+    function finish(force = false) {
       if (finished) return;
-      finished = true;
       let { videoWidth: width, videoHeight: height, duration } = video;
+      // 单码率 HLS 的播放列表不带 RESOLUTION，loadedmetadata 时常常还没有解码帧。
+      // 这时等首帧解码（loadeddata）再收尾，才能拿到真实宽高；超时/出错时强制收尾。
+      if (!force && !signal.aborted && isHls && !width && !height && !hint.width) return;
+      finished = true;
       if (!width && !height && hint.width && hint.height) { width = hint.width; height = hint.height; }
-      signal.removeEventListener('abort', finish);
-      video.removeEventListener('loadedmetadata', finish);
-      video.removeEventListener('error', finish);
+      signal.removeEventListener('abort', forceFinish);
+      video.removeEventListener('loadedmetadata', settle);
+      video.removeEventListener('loadeddata', settle);
+      video.removeEventListener('error', forceFinish);
       hls?.destroy();
       video.removeAttribute('src');
       video.load();
       resolve({ width, height, duration });
     }
-    if (signal.aborted) { finish(); return; }
-    signal.addEventListener('abort', finish, { once: true });
-    video.addEventListener('loadedmetadata', finish, { once: true });
-    video.addEventListener('error', finish, { once: true });
+    const settle = () => finish();
+    const forceFinish = () => finish(true);
+    if (signal.aborted) { finish(true); return; }
+    signal.addEventListener('abort', forceFinish, { once: true });
+    video.addEventListener('loadedmetadata', settle, { once: true });
+    video.addEventListener('loadeddata', settle, { once: true });
+    video.addEventListener('error', forceFinish, { once: true });
     if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && Hls?.isSupported()) {
       hls = new Hls({ maxBufferLength: 2, maxMaxBufferLength: 4, startLevel: 0 });
       // MANIFEST_PARSED 阶段就能从 level 拿到分辨率，比等首帧解码快且稳。
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         const level = (hls.levels || []).filter(l => l.width > 0 && l.height > 0)
           .sort((a, b) => b.width * b.height - a.width * a.height)[0];
-        if (level) hint = { width: level.width, height: level.height };
+        if (level) { hint = { width: level.width, height: level.height }; settle(); }
       });
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (!data.fatal || finished) return;
@@ -88,8 +95,8 @@ function readVideo(url, isHls, signal) {
         if (retries++ < 1) {
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
           else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-          else finish();
-        } else finish();
+          else finish(true);
+        } else finish(true);
       });
       hls.loadSource(url);
       hls.attachMedia(video);

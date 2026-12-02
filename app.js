@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261202c';
+import * as feifan from './feifan.js?v=20261202e';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261202c';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261202e';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -449,7 +449,7 @@ function loadVisibleMetadata() {
     const card = metadataQueue.values().next().value;
     metadataQueue.delete(card);
     metadataObserver.unobserve(card);
-    const { item, adapter, output, signal } = metadataCards.get(card);
+    const { item, adapter, output, signal, poster } = metadataCards.get(card);
     metadataCards.delete(card);
     if (signal.aborted) continue;
     metadataInFlight++;
@@ -461,6 +461,16 @@ function loadVisibleMetadata() {
         const detailSignal = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
         movie = await adapter.movieDetails(item.id, detailSignal, { fallback: false });
         episode = firstPlayable(movie, adapter);
+      }
+      // 搜索接口的列表常不带海报字段，详情里才有；补一张上去，避免一直是占位图。
+      if (poster && !poster.querySelector('img')) {
+        const posterUrl = adapter.imageUrl(movie);
+        if (posterUrl) {
+          const img = document.createElement('img');
+          img.src = posterUrl; img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+          img.addEventListener('error', () => img.remove(), { once: true });
+          poster.append(img);
+        }
       }
       if (!episode) return formatMediaInfo({});
       const info = await inspectMedia(adapter.safeMediaUrl(episode.url), signal);
@@ -500,7 +510,7 @@ function appendResults(items, source, exact = false) {
     button.append(poster, title, meta, media);
     button.addEventListener('click', () => openMovie(item.id, source, exact, button));
     $('results').append(button);
-    metadataCards.set(button, { item, adapter, output: media, signal: metadataController.signal });
+    metadataCards.set(button, { item, adapter, output: media, poster, signal: metadataController.signal });
     metadataObserver.observe(button);
   }
 }

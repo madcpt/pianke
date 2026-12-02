@@ -82,3 +82,48 @@ test('history caps stored items at the configured limit', async () => {
   const list = await (await worker.fetch(request(`${BASE}/?action=history&k=secret`), e)).json();
   assert.equal(list.items.length, 100);
 });
+
+function doubanResponse(url) {
+  const tag = new URL(url).searchParams.get('tag');
+  const titles = tag === '热门' ? ['热播甲', '热播乙'] : ['纪录甲'];
+  return new Response(JSON.stringify({ subjects: titles.map(title => ({ title })) }), { status: 200 });
+}
+
+test('hot requires a valid invite code', async () => {
+  const e = env('secret');
+  const denied = await worker.fetch(request(`${BASE}/?action=hot&k=wrong`), e);
+  assert.equal(denied.status, 403);
+});
+
+test('hot fetches douban groups, caches them, and serves cached data on the next call', async t => {
+  const e = env('secret');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    calls.push(url);
+    return doubanResponse(url);
+  });
+  const first = await worker.fetch(request(`${BASE}/?action=hot&k=secret`), e);
+  assert.equal(first.status, 200);
+  const body = await first.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.groups.length, 4);
+  const tv = body.groups.find(g => g.key === 'tv');
+  assert.deepEqual(tv.titles, ['热播甲', '热播乙']);
+  assert.equal(calls.length, 4);
+  const cached = await e.HISTORY.get('hot', 'text');
+  assert.ok(cached && JSON.parse(cached).groups.length === 4);
+
+  const second = await worker.fetch(request(`${BASE}/?action=hot&k=secret`), e);
+  assert.equal((await second.json()).ok, true);
+  assert.equal(calls.length, 4); // 命中缓存，不再请求豆瓣
+});
+
+test('hot refreshes when the cached payload is expired', async t => {
+  const e = env('secret');
+  await e.HISTORY.put('hot', JSON.stringify({ fetchedAt: Date.now() - 2 * 60 * 60 * 1000, groups: [] }));
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async url => { calls++; return doubanResponse(url); });
+  const res = await worker.fetch(request(`${BASE}/?action=hot&k=secret`), e);
+  assert.equal((await res.json()).ok, true);
+  assert.equal(calls, 4);
+});

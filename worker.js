@@ -30,6 +30,18 @@ const CORS = {
 const HISTORY_KEY = 'history';
 const HISTORY_LIMIT = 100; // 只保留最近 100 条，避免无限增长
 
+// 热门榜：豆瓣公开 JSON 接口（免登录），服务端直连规避浏览器 CORS。
+// 四类榜单并发拉取：热播剧 / 热门电影 / 电视纪录片 / 电影纪录片。
+const DOUBAN_ENDPOINT = 'https://movie.douban.com/j/search_subjects';
+const HOT_KEY = 'hot';
+const HOT_TTL_MS = 60 * 60 * 1000; // 缓存 1 小时
+const HOT_GROUPS = [
+  { key: 'tv', label: '热播剧', type: 'tv', tag: '热门', limit: 10 },
+  { key: 'movie', label: '热门电影', type: 'movie', tag: '热门', limit: 10 },
+  { key: 'docTv', label: '纪录片', type: 'tv', tag: '纪录片', limit: 8 },
+  { key: 'docMovie', label: '纪录电影', type: 'movie', tag: '纪录片', limit: 6 },
+];
+
 // 只透传这些参数，防止接口被当成任意 URL 转发器。
 const PASSTHROUGH = new Set(['wd', 'ac', 'ids', 'pg', 'pagesize', 'h', 't']);
 
@@ -73,6 +85,53 @@ async function writeHistory(env, items) {
   await env.HISTORY.put(HISTORY_KEY, JSON.stringify(items.slice(0, HISTORY_LIMIT)));
 }
 
+// 拉取一组豆瓣榜单，返回精简后的标题列表（只保留片名，前端用于搜索）。
+async function fetchHotGroup(group) {
+  const url = new URL(DOUBAN_ENDPOINT);
+  url.searchParams.set('type', group.type);
+  url.searchParams.set('tag', group.tag);
+  url.searchParams.set('sort', 'recommend');
+  url.searchParams.set('page_limit', String(group.limit));
+  url.searchParams.set('page_start', '0');
+  const response = await fetch(url.toString(), {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; PiankeHotList/1.0)',
+      'Referer': 'https://movie.douban.com/',
+    },
+    cf: { cacheTtl: 3600, cacheEverything: true },
+  });
+  if (!response.ok) throw new Error(`douban ${group.key}: HTTP ${response.status}`);
+  const body = await response.json();
+  const titles = Array.isArray(body?.subjects)
+    ? body.subjects.map(x => String(x?.title || '').trim()).filter(Boolean).slice(0, group.limit)
+    : [];
+  return { key: group.key, label: group.label, titles };
+}
+
+// 读缓存；过期或异常时返回 null，触发重新拉取。
+async function readHotCache(env) {
+  try {
+    const raw = await env.HISTORY.get(HOT_KEY, 'text');
+    if (!raw) return null;
+    const cached = JSON.parse(raw);
+    if (!cached || !Number.isFinite(cached.fetchedAt)) return null;
+    if (Date.now() - cached.fetchedAt > HOT_TTL_MS) return null;
+    return Array.isArray(cached.groups) ? cached.groups : null;
+  } catch { return null; }
+}
+
+// 并发拉取全部榜单并写入缓存；某组失败不影响其它组。
+async function refreshHot(env) {
+  const results = await Promise.all(HOT_GROUPS.map(async group => {
+    try { return await fetchHotGroup(group); }
+    catch { return { key: group.key, label: group.label, titles: [] }; }
+  }));
+  const payload = { fetchedAt: Date.now(), groups: results };
+  try { await env.HISTORY.put(HOT_KEY, JSON.stringify(payload)); }
+  catch { /* 缓存写失败不影响本次返回 */ }
+  return results;
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -101,6 +160,17 @@ export default {
 
     if (!authed) {
       return json({ error: 'invalid invite code' }, 403);
+    }
+
+    // 热门榜：读 KV 缓存，过期则服务端拉取豆瓣后刷新。无 KV 时直连（不缓存）。
+    if (incoming.searchParams.get('action') === 'hot') {
+      try {
+        let groups = env?.HISTORY ? await readHotCache(env) : null;
+        if (!groups) groups = await refreshHot(env);
+        return json({ ok: true, groups });
+      } catch (error) {
+        return json({ ok: false, error: 'hot list unavailable', detail: String(error) }, 502);
+      }
     }
 
     // 共享播放历史：读写都走 KV；未绑定 KV 时优雅降级为空列表。

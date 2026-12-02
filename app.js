@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261202b';
+import * as feifan from './feifan.js?v=20261202c';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261202b';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261202c';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -46,17 +46,6 @@ function writeLocalHistory(item) {
     localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(list.slice(0, HISTORY_LIMIT)));
   } catch { /* storage disabled */ }
 }
-// 合并本地镜像与服务端共享列表：同一影片+集+设备只留最新一条，按时间倒序。
-function mergeHistory(remote, local) {
-  const map = new Map();
-  for (const item of [...remote, ...local]) {
-    const key = `${item.v}|${item.src}|${item.e}|${item.by}`;
-    const prev = map.get(key);
-    if (!prev || Number(item.at) >= Number(prev.at)) map.set(key, item);
-  }
-  return [...map.values()].sort((a, b) => Number(b.at) - Number(a.at)).slice(0, HISTORY_LIMIT);
-}
-
 // ---- 访问码门禁 ----
 // 专属链接形如 ?k=访问码；校验通过后把码存本地，之后自动解锁。
 // 校验完全交给 Worker（真码只在 Worker 的 Secret 里），前端不存储任何明文对比值。
@@ -587,6 +576,56 @@ $('search-form').addEventListener('submit', event => {
 });
 $('load-more').addEventListener('click', () => runSearch(query, !preciseSearch.checked));
 
+// ---- 首页热门榜（豆瓣热播剧 / 热门电影 / 纪录片）----
+let hotController;
+// 去掉豆瓣标题里片源通常不带的前后綴，提升精准模式命中率。
+function hotSearchTerm(title) {
+  return String(title || '')
+    .replace(/[（(].*?[）)]/g, '')        // 去括号补充说明
+    .replace(/\s+(年番\d+|第[一二三四五六七八九十\d]+季|第[一二三四五六七八九十\d]+部|重制版|剧版)$/g, '')
+    .trim();
+}
+function renderHot(groups) {
+  const root = $('hot-groups');
+  root.replaceChildren();
+  let total = 0;
+  for (const group of groups) {
+    const titles = Array.isArray(group.titles) ? group.titles.filter(Boolean) : [];
+    if (!titles.length) continue;
+    const row = document.createElement('div');
+    row.className = 'hot-row';
+    const label = document.createElement('span');
+    label.className = 'hot-label';
+    label.textContent = group.label || '热门';
+    row.append(label);
+    for (const title of titles) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'hot-chip';
+      chip.textContent = title;
+      chip.title = `搜索：${title}`;
+      chip.addEventListener('click', () => {
+        const term = hotSearchTerm(title) || title;
+        $('query').value = term;
+        $('player-section').scrollIntoView({ behavior: 'auto', block: 'start' });
+        runSearch(term);
+      });
+      row.append(chip);
+      total++;
+    }
+    root.append(row);
+  }
+  $('hot-section').hidden = total === 0;
+}
+async function loadHot() {
+  hotController?.abort();
+  hotController = new AbortController();
+  try {
+    const groups = await feifan.fetchHot(hotController.signal);
+    if (!hotController.signal.aborted) renderHot(groups);
+  } catch { /* 热门榜失败不影响搜索主功能 */ }
+}
+
 // ---- 片源切换与代理配置 ----
 const proxyDialog = $('proxy-dialog');
 const proxyInput = $('proxy-url');
@@ -743,24 +782,34 @@ function renderHistory(items) {
 async function loadHistory() {
   historyController?.abort();
   historyController = new AbortController();
-  // 先同步渲染本地镜像，做到秒级可见（KV 最终一致可能让服务端短暂返回旧值）
-  const local = readLocalHistory();
-  if (local.length) renderHistory(local);
-  else {
-    const loading = document.createElement('p');
-    loading.className = 'history-empty';
-    loading.textContent = '加载中…';
-    historyList.replaceChildren(loading);
-  }
+  const loading = document.createElement('p');
+  loading.className = 'history-empty';
+  loading.textContent = '加载中…';
+  historyList.replaceChildren(loading);
   try {
+    // 历史是共享的：一律以服务端为准，保证所有设备看到同一份列表。
+    // 本地镜像不再合并进来（各设备本地内容不同，合并会导致跨设备显示不一致）。
     const remote = await feifan.fetchHistory(historyController.signal);
     if (historyController.signal.aborted) return;
     historyLoaded = true;
-    renderHistory(mergeHistory(remote, readLocalHistory()));
+    // 再加一道保险：补齐本机刚上报、服务端可能尚未同步的那些记录。
+    // 只补最近 60 秒且服务端确实没有的，避免旧本地记录污染共享视图。
+    const now = Date.now();
+    const remoteKeys = new Set(remote.map(x => `${x.v}|${x.src}|${x.e}|${x.by}`));
+    const freshLocal = readLocalHistory().filter(x =>
+      now - Number(x.at) < 60000 && !remoteKeys.has(`${x.v}|${x.src}|${x.e}|${x.by}`));
+    renderHistory(freshLocal.length ? [...freshLocal, ...remote] : remote);
   } catch (error) {
     if (historyController.signal.aborted) return;
-    // 服务端拉取失败时，若本地有记录就保留显示，不覆盖成错误提示
-    if (!readLocalHistory().length) {
+    // 服务端拉取失败时才用本地镜像兜底，并明确标注是离线内容。
+    const local = readLocalHistory();
+    if (local.length) {
+      renderHistory(local);
+      const note = document.createElement('p');
+      note.className = 'history-empty';
+      note.textContent = '当前无法连接共享服务，显示的是本机记录。';
+      historyList.prepend(note);
+    } else {
       const failed = document.createElement('p');
       failed.className = 'history-empty';
       failed.textContent = error.message || '加载历史失败，请稍后重试。';
@@ -797,6 +846,7 @@ function bootstrap() {
   }
   preciseSearch.checked = params.get('exact') !== '0';
   updateSearchMode();
+  loadHot(); // 首页热门标签（失败静默，不影响主功能）
   const initialQuery = params.get('q')?.trim().slice(0, 100);
   if (initialQuery) { $('query').value = initialQuery; runSearch(initialQuery); }
 

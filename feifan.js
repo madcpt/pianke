@@ -246,12 +246,25 @@ export function safeMediaUrl(value) {
   } catch { return null; }
 }
 
-// ---- 共享播放历史（经 Worker 的 KV 端点）----
-function historyUrl() {
+// ---- Worker 扩展端点（历史 / 热门榜）----
+function actionUrl(action) {
   const url = new URL(proxyBase);
-  url.searchParams.set('action', 'history');
+  url.searchParams.set('action', action);
   if (inviteCode) url.searchParams.set('k', inviteCode);
   return url.toString();
+}
+function historyUrl() { return actionUrl('history'); }
+
+// 豆瓣热门榜：{ ok, groups:[{ key, label, titles:[] }] }
+export async function fetchHot(signal) {
+  const response = await fetch(actionUrl('hot'), {
+    mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', signal,
+  });
+  if (response.status === 403) throw new Error('访问码无效或已失效，请重新进入。');
+  if (!response.ok) throw new Error('读取热门榜失败。');
+  const body = await response.json();
+  if (!body.ok || !Array.isArray(body.groups)) throw new Error('热门榜返回异常。');
+  return body.groups;
 }
 
 export async function fetchHistory(signal) {

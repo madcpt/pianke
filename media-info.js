@@ -81,7 +81,9 @@ function readVideo(url, isHls, signal) {
     video.addEventListener('loadedmetadata', settle, { once: true });
     video.addEventListener('loadeddata', settle, { once: true });
     video.addEventListener('error', forceFinish, { once: true });
-    if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && Hls?.isSupported()) {
+    // 这只是探测用的临时 video，和投屏无关。Chrome 会谎报 HLS 支持（canPlayType 返回 maybe）
+    // 但实际解不了码，导致宽高永远为 0；统一交给 hls.js 更可靠。
+    if (isHls && Hls?.isSupported()) {
       hls = new Hls({ maxBufferLength: 2, maxMaxBufferLength: 4, startLevel: 0 });
       // MANIFEST_PARSED 阶段就能从 level 拿到分辨率，比等首帧解码快且稳。
       hls.on(Hls.Events.MANIFEST_PARSED, () => {

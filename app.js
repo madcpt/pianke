@@ -607,7 +607,7 @@ function renderHot(groups) {
       chip.addEventListener('click', () => {
         const term = hotSearchTerm(title) || title;
         $('query').value = term;
-        $('player-section').scrollIntoView({ behavior: 'auto', block: 'start' });
+        $('results-section').scrollIntoView({ behavior: 'auto', block: 'start' });
         runSearch(term);
       });
       row.append(chip);

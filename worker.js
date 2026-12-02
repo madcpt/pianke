@@ -29,6 +29,8 @@ const CORS = {
 
 const HISTORY_KEY = 'history';
 const HISTORY_LIMIT = 100; // 只保留最近 100 条，避免无限增长
+// 历史允许所有前端片源；欧乐直连、不经过代理上游，所以不在 UPSTREAMS 里。
+const HISTORY_SOURCES = new Set([...Object.keys(UPSTREAMS), 'olevod']);
 
 // 热门榜：豆瓣公开 JSON 接口（免登录），服务端直连规避浏览器 CORS。
 // 四类榜单并发拉取：热播剧 / 热门电影 / 电视纪录片 / 电影纪录片。
@@ -70,7 +72,7 @@ function cleanItem(raw) {
     by: str(raw.by, 24) || '匿名设备', // 设备昵称
     at: Number.isFinite(raw.at) ? Math.floor(raw.at) : Date.now(), // 观看时间戳
   };
-  return item.v && Object.hasOwn(UPSTREAMS, item.src) && item.e >= 0 ? item : null;
+  return item.v && HISTORY_SOURCES.has(item.src) && item.e >= 0 ? item : null;
 }
 
 async function readHistory(env) {

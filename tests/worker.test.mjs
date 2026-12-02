@@ -59,6 +59,18 @@ test('history POST writes, dedupes same movie/episode/device, and GET reads back
   assert.equal(list.items[1].t, 900); // 同设备同集被更新而非新增
 });
 
+test('history accepts all configured sources including direct olevod', async () => {
+  const e = env('secret');
+  const item = { v: 'olevod-1', n: '欧乐测试', src: 'olevod', e: 1, by: '手机', at: 1000 };
+  const res = await worker.fetch(request(`${BASE}/?action=history&k=secret`, {
+    method: 'POST', body: { item },
+  }), e);
+  assert.equal(res.status, 200);
+  const list = await (await worker.fetch(request(`${BASE}/?action=history&k=secret`), e)).json();
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0].src, 'olevod');
+});
+
 test('history POST rejects malformed items and unrelated origins', async () => {
   const e = env('secret');
   const bad = await worker.fetch(request(`${BASE}/?action=history&k=secret`, {

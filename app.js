@@ -1,7 +1,7 @@
 import * as olevod from './api.js';
-import * as feifan from './feifan.js?v=20261202a';
+import * as feifan from './feifan.js?v=20261202b';
 import { searchExact } from './search.js';
-import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261202a';
+import { firstPlayable, formatMediaInfo, inspectMedia } from './media-info.js?v=20261202b';
 
 // 片源注册表：默认非凡（1080P 高清）；欧乐、360、红牛、金鹰为备选。
 // 各源共用同一道门禁；非凡/360/红牛/金鹰经同一 Worker 代理（src 区分上游）。
@@ -123,7 +123,7 @@ let selectedSource, selectedPrecise, downloadController;
 let nativeHlsAttempt = false; // 当前集是否走的原生 HLS（失败时可降级到 hls.js）
 let finishedDownload;
 let query = '', page = 0, total = 0, shown = 0, streamVersion = 0;
-let resultsLoading = false, retrying = false, stalls = 0, loadingTimer, progressWriteTimer;
+let resultsLoading = false, retrying = false, stalls = 0, loadingTimer, progressWriteTimer, historyReportTimer;
 const DEVICE_KEY = 'pianke-device-name';
 const LOCAL_HISTORY_KEY = 'pianke-history-local';
 const HISTORY_LIMIT = 100;
@@ -176,6 +176,7 @@ function clearStream() {
   streamVersion++;
   clearTimeout(loadingTimer);
   clearTimeout(progressWriteTimer);
+  clearTimeout(historyReportTimer); historyReportTimer = null;
   if (hls) { hls.destroy(); hls = null; }
   video.pause();
   video.removeAttribute('src');
@@ -184,6 +185,7 @@ function clearStream() {
 function closePlayer() {
   detailController?.abort();
   clearTimeout(progressWriteTimer);
+  flushHistoryReport(); // 关闭前同步最后一次进度（此时 selectedMovie 仍在）
   selectedMovie = selectedEpisode = null;
   downloadButton.disabled = true;
   clearStream();
@@ -407,12 +409,12 @@ for (const event of ['loadedmetadata', 'canplay']) video.addEventListener(event,
   clearTimeout(loadingTimer); overlay('');
   if (video.paused) $('playback-status').textContent = '已就绪 · 点击视频开始播放';
 });
-video.addEventListener('timeupdate', () => { if (selectedEpisode) queueProgressWrite(); });
+video.addEventListener('timeupdate', () => { if (selectedEpisode) { queueProgressWrite(); queueHistoryReport(); } });
 video.addEventListener('playing', () => { if (!selectedEpisode) return; clearTimeout(loadingTimer); overlay(''); videoError(''); $('playback-status').textContent = '正在播放 · ' + selectedEpisode.title; });
 video.addEventListener('waiting', () => { if (selectedEpisode) $('playback-status').textContent = '正在缓冲…'; });
-video.addEventListener('pause', () => { if (!selectedEpisode) return; if (!video.ended) $('playback-status').textContent = '已暂停'; queueProgressWrite(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden && selectedEpisode) syncUrl({ play: true, time: video.currentTime }); });
-window.addEventListener('pagehide', () => { if (selectedEpisode) syncUrl({ play: true, time: video.currentTime }); }); // 刷新/关闭瞬间同步保存，不等节流
+video.addEventListener('pause', () => { if (!selectedEpisode) return; if (!video.ended) $('playback-status').textContent = '已暂停'; queueProgressWrite(); flushHistoryReport(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && selectedEpisode) { syncUrl({ play: true, time: video.currentTime }); flushHistoryReport(); } });
+window.addEventListener('pagehide', () => { if (selectedEpisode) { syncUrl({ play: true, time: video.currentTime }); flushHistoryReport(); } }); // 刷新/关闭瞬间同步保存，不等节流
 video.addEventListener('error', () => {
   if (!selectedEpisode || !video.error) return;
   // 原生 HLS 在部分 Chrome 内核上处理不了 AES-128/相对路径 key 等，降级到 hls.js 重试一次。
@@ -438,7 +440,7 @@ video.addEventListener('error', () => {
 });
 video.addEventListener('ended', () => {
   $('playback-status').textContent = '本集播放结束';
-  if (selectedEpisode) syncUrl({ play: true, time: 0 }); // 播完归零，刷新时从头开始
+  if (selectedEpisode) { syncUrl({ play: true, time: 0 }); flushHistoryReport(); } // 播完归零并同步，刷新时从头开始
 });
 
 let metadataController;
@@ -652,20 +654,46 @@ $('proxy-save').addEventListener('click', () => {
 });
 
 // ---- 共享播放历史 ----
-function reportHistory(position = 0) {
-  if (!unlocked || !selectedMovie || !selectedEpisode) return;
-  const item = {
+// 构造当前播放项的快照；position 为当前进度秒数。
+function historySnapshot(position) {
+  return {
     v: selectedMovie.id,
     n: selectedMovie.name,
     src: selectedSource,
     e: selectedEpisode.index,
     et: selectedEpisode.title || `第 ${selectedEpisode.index} 集`,
-    t: Math.floor(position) || 0,
+    t: Math.max(0, Math.floor(position) || 0),
     by: deviceName() || '匿名设备',
     at: Date.now(),
   };
+}
+function sendHistory(item) {
   writeLocalHistory(item); // 本地镜像立即可见，不等 KV 同步
   feifan.pushHistory(item).catch(() => { /* 上报失败不影响播放 */ });
+}
+// 起播 / 切集：立即上报（进度按起播位置）。
+function reportHistory(position = 0) {
+  if (!unlocked || !selectedMovie || !selectedEpisode) return;
+  sendHistory(historySnapshot(position));
+}
+// 播放中进度：节流上报，避免每秒写 KV（免费额度有限）。
+// 同一影片+集+设备在 Worker 端去重更新，因此重复上报只会刷新进度与时间。
+function queueHistoryReport() {
+  if (historyReportTimer) return;
+  historyReportTimer = setTimeout(() => {
+    historyReportTimer = null;
+    if (!unlocked || !selectedMovie || !selectedEpisode || video.ended) return;
+    const t = Math.floor(video.currentTime);
+    if (!Number.isFinite(t) || t < 1) return;
+    sendHistory(historySnapshot(t));
+  }, 15000); // 每 15 秒最多写一次 KV
+}
+// 暂停 / 切后台 / 关闭 / 播完：立刻同步进度，不等节流。
+function flushHistoryReport() {
+  clearTimeout(historyReportTimer);
+  historyReportTimer = null;
+  if (!unlocked || !selectedMovie || !selectedEpisode) return;
+  sendHistory(historySnapshot(video.ended ? 0 : video.currentTime));
 }
 
 function formatHistoryTime(at) {

@@ -27,6 +27,24 @@ test('keeps exact matches across pages and sources, including separate releases'
   assert.deepEqual(failed, ['lianti']);
 });
 
+test('exact mode matches names with version suffixes stripped', async () => {
+  const sources = {
+    feifan: { adapter: { searchMovies: async () => ({ total: 2, items: [
+      { id: 1, name: '穿普拉达的女王' },
+      { id: 2, name: '穿普拉达的女王2' },
+    ] }) } },
+    hongniu: { adapter: { searchMovies: async () => ({ total: 2, items: [
+      { id: 3, name: '穿普拉达的女王（国语版）' },
+      { id: 4, name: '穿普拉达的女王（原声版）' },
+    ] }) } },
+  };
+  const hits = [];
+  const failed = await searchExact(sources, '穿普拉达的女王', new AbortController().signal,
+    (source, items) => hits.push(...items.map(item => [source, item.id])));
+  assert.deepEqual(failed, []);
+  assert.deepEqual(hits.sort(), [['feifan', 1], ['hongniu', 3], ['hongniu', 4]]);
+});
+
 test('reports an upstream that repeats a page before all matches can be collected', async () => {
   const sources = { lianti: { adapter: { searchMovies: async () => ({
     total: 30, items: [{ id: 1, name: '谷雨' }],
